@@ -126,6 +126,17 @@ class OpenAIClient:
                 
                 # Convert chunk to SSE format matching original HTTP client format
                 chunk_dict = chunk.model_dump()
+                
+                # Debug: Log the raw chunk to see all fields including thinking
+                import logging
+                logger = logging.getLogger(__name__)
+                logger.info(f"Raw chunk keys: {chunk_dict.keys()}")
+                if chunk_dict.get("choices"):
+                    delta = chunk_dict["choices"][0].get("delta", {})
+                    logger.info(f"Delta keys: {delta.keys() if delta else 'None'}")
+                    if "thinking" in str(chunk_dict):
+                        logger.info(f"Found thinking in chunk: {chunk_dict}")
+                
                 chunk_json = json.dumps(chunk_dict, ensure_ascii=False)
                 yield f"data: {chunk_json}"
             

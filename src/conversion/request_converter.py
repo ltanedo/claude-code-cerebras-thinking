@@ -166,6 +166,10 @@ def convert_claude_to_openai(
         else:
             openai_request["tool_choice"] = "auto"
 
+    # Note: thinking/reasoning configuration is handled on the response side
+    # The proxy will convert reasoning_content from the OpenAI response to Claude's thinking block
+    # if the backend model returns it
+
     return openai_request
 
 
@@ -220,6 +224,11 @@ def convert_claude_assistant_message(msg: ClaudeMessage) -> Dict[str, Any]:
     for block in msg.content:
         if block.type == Constants.CONTENT_TEXT:
             text_parts.append(block.text)
+        elif block.type == "thinking":
+            # Skip thinking blocks - they are not supported by the backend
+            # The proxy generates thinking blocks in responses, but they should
+            # be stripped when the client sends them back in conversation history
+            continue
         elif block.type == Constants.CONTENT_TOOL_USE:
             # Skip if we've already seen this tool_call id (deduplication)
             if block.id in seen_tool_ids:
