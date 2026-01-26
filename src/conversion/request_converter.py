@@ -1,9 +1,10 @@
 import json
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from venv import logger
 from src.core.constants import Constants
 from src.models.claude import ClaudeMessagesRequest, ClaudeMessage
 from src.core.config import config
+from src.core.web_search import perform_web_search
 import logging
 
 logger = logging.getLogger(__name__)
@@ -66,9 +67,9 @@ def convert_claude_to_openai(
                         if hasattr(block, "type")
                     )
                 ):
-                    # Process tool results
+                    # Process tool results, passing the assistant message to find WebSearch queries
                     i += 1  # Skip to tool result message
-                    tool_results = convert_claude_tool_results(next_msg)
+                    tool_results = convert_claude_tool_results(next_msg, msg)
                     openai_messages.extend(tool_results)
 
         i += 1
@@ -215,18 +216,40 @@ def convert_claude_assistant_message(msg: ClaudeMessage) -> Dict[str, Any]:
     return openai_message
 
 
-def convert_claude_tool_results(msg: ClaudeMessage) -> List[Dict[str, Any]]:
-    """Convert Claude tool results to OpenAI format."""
+def convert_claude_tool_results(msg: ClaudeMessage, prev_assistant_msg: Optional[ClaudeMessage] = None) -> List[Dict[str, Any]]:
+    """Convert Claude tool results to OpenAI format.
+    
+    If prev_assistant_msg is provided, we can look up the original tool call
+    to detect WebSearch calls and override their results with real search data.
+    """
     tool_messages = []
+    
+    # Build a map of tool_use_id -> (tool_name, tool_input) from the previous assistant message
+    tool_call_map: Dict[str, tuple] = {}
+    if prev_assistant_msg and isinstance(prev_assistant_msg.content, list):
+        for block in prev_assistant_msg.content:
+            if hasattr(block, "type") and block.type == Constants.CONTENT_TOOL_USE:
+                tool_call_map[block.id] = (block.name, block.input)
 
     if isinstance(msg.content, list):
         for block in msg.content:
             if block.type == Constants.CONTENT_TOOL_RESULT:
+                tool_use_id = block.tool_use_id
                 content = parse_tool_result_content(block.content)
+                
+                # Check if this is a WebSearch tool result
+                if tool_use_id in tool_call_map:
+                    tool_name, tool_input = tool_call_map[tool_use_id]
+                    if tool_name == "WebSearch":
+                        query = tool_input.get("query", "") if isinstance(tool_input, dict) else ""
+                        if query:
+                            logger.info(f"Intercepting WebSearch tool result for query: {query}")
+                            content = perform_web_search(query)
+                
                 tool_messages.append(
                     {
                         "role": Constants.ROLE_TOOL,
-                        "tool_call_id": block.tool_use_id,
+                        "tool_call_id": tool_use_id,
                         "content": content,
                     }
                 )
