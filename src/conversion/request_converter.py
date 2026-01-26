@@ -1,15 +1,18 @@
 import json
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from venv import logger
 from src.core.constants import Constants
 from src.models.claude import ClaudeMessagesRequest, ClaudeMessage
 from src.core.config import config
+from src.core.web_search import perform_web_search
+from src.core.search_cache import search_cache
+import asyncio
 import logging
 
 logger = logging.getLogger(__name__)
 
 
-def convert_claude_to_openai(
+async def convert_claude_to_openai(
     claude_request: ClaudeMessagesRequest, model_manager
 ) -> Dict[str, Any]:
     """Convert Claude API request format to OpenAI format."""
@@ -66,9 +69,9 @@ def convert_claude_to_openai(
                         if hasattr(block, "type")
                     )
                 ):
-                    # Process tool results
+                    # Process tool results (pass previous assistant message for WebSearch lookup)
                     i += 1  # Skip to tool result message
-                    tool_results = convert_claude_tool_results(next_msg)
+                    tool_results = await convert_claude_tool_results(next_msg, msg)
                     openai_messages.extend(tool_results)
 
         i += 1
@@ -215,18 +218,53 @@ def convert_claude_assistant_message(msg: ClaudeMessage) -> Dict[str, Any]:
     return openai_message
 
 
-def convert_claude_tool_results(msg: ClaudeMessage) -> List[Dict[str, Any]]:
-    """Convert Claude tool results to OpenAI format."""
+async def convert_claude_tool_results(msg: ClaudeMessage, previous_assistant_msg: Optional[ClaudeMessage] = None) -> List[Dict[str, Any]]:
+    """Convert Claude tool results to OpenAI format.
+    
+    If a WebSearch tool result is detected, the content is replaced with
+    actual search results from DuckDuckGo. Uses cached results if available
+    from optimistic pre-fetching.
+    """
     tool_messages = []
+    
+    # Build a mapping of tool_use_id -> tool call info from the previous assistant message
+    tool_call_info = {}
+    if previous_assistant_msg and isinstance(previous_assistant_msg.content, list):
+        for block in previous_assistant_msg.content:
+            if hasattr(block, "type") and block.type == Constants.CONTENT_TOOL_USE:
+                tool_call_info[block.id] = {
+                    "name": block.name,
+                    "input": block.input
+                }
 
     if isinstance(msg.content, list):
         for block in msg.content:
             if block.type == Constants.CONTENT_TOOL_RESULT:
+                tool_use_id = block.tool_use_id
                 content = parse_tool_result_content(block.content)
+                
+                # Check if this is a WebSearch tool result
+                tool_info = tool_call_info.get(tool_use_id, {})
+                tool_name = tool_info.get("name", "")
+                
+                if tool_name == "WebSearch":
+                    query = tool_info.get("input", {}).get("query", "")
+                    if query:
+                        # First check if we have a cached/pre-computed result
+                        cached_result = await search_cache.get_result(tool_use_id)
+                        if cached_result:
+                            logger.info(f"Using pre-computed search result for {tool_use_id}")
+                            content = cached_result
+                        else:
+                            # Fall back to synchronous search
+                            logger.info(f"No cached result, performing synchronous WebSearch for query: {query}")
+                            loop = asyncio.get_event_loop()
+                            content = await loop.run_in_executor(None, perform_web_search, query)
+                
                 tool_messages.append(
                     {
                         "role": Constants.ROLE_TOOL,
-                        "tool_call_id": block.tool_use_id,
+                        "tool_call_id": tool_use_id,
                         "content": content,
                     }
                 )
