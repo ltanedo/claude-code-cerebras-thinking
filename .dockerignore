@@ -1,0 +1,19 @@
+# Don't include secrets in the image
+.env
+.env.*
+
+# Don't include dev/local files
+.venv/
+__pycache__/
+*.pyc
+.git/
+.vscode/
+*.log
+
+# Don't include test/doc files (but keep README.md for hatchling)
+tests/
+artifacts/
+BINARY_PACKAGING.md
+QUICKSTART.md
+CLAUDE.md
+
