@@ -53,8 +53,38 @@ def convert_claude_to_openai(
             openai_messages.append(openai_message)
         elif msg.role == Constants.ROLE_ASSISTANT:
             openai_message = convert_claude_assistant_message(msg)
-            openai_messages.append(openai_message)
+            
+            # Check if the last message is also an assistant message with tool_calls
+            # If so, we need to merge them to avoid duplicate tool_call.id errors
+            if (
+                openai_messages 
+                and openai_messages[-1].get("role") == Constants.ROLE_ASSISTANT
+                and openai_messages[-1].get("tool_calls")
+                and openai_message.get("tool_calls")
+            ):
+                # Merge tool calls into the previous assistant message
+                prev_msg = openai_messages[-1]
+                
+                # Merge content if both have content
+                prev_content = prev_msg.get("content") or ""
+                new_content = openai_message.get("content") or ""
+                if prev_content and new_content:
+                    prev_msg["content"] = prev_content + new_content
+                elif new_content:
+                    prev_msg["content"] = new_content
+                
+                # Merge tool calls, avoiding duplicates
+                existing_ids = {tc["id"] for tc in prev_msg["tool_calls"]}
+                for tc in openai_message.get("tool_calls", []):
+                    if tc["id"] not in existing_ids:
+                        prev_msg["tool_calls"].append(tc)
+                        existing_ids.add(tc["id"])
+            else:
+                openai_messages.append(openai_message)
 
+            # Collect all consecutive assistant messages for tool result matching
+            all_assistant_msgs_for_results = [msg]
+            
             # Check if next message contains tool results
             if i + 1 < len(claude_request.messages):
                 next_msg = claude_request.messages[i + 1]
@@ -67,7 +97,7 @@ def convert_claude_to_openai(
                         if hasattr(block, "type")
                     )
                 ):
-                    # Process tool results, passing the assistant message to find WebSearch queries
+                    # Process tool results, passing all assistant messages to find tool calls
                     i += 1  # Skip to tool result message
                     tool_results = convert_claude_tool_results(next_msg, msg)
                     openai_messages.extend(tool_results)
@@ -179,6 +209,7 @@ def convert_claude_assistant_message(msg: ClaudeMessage) -> Dict[str, Any]:
     """Convert Claude assistant message to OpenAI format."""
     text_parts = []
     tool_calls = []
+    seen_tool_ids = set()  # Track seen IDs to avoid duplicates
 
     if msg.content is None:
         return {"role": Constants.ROLE_ASSISTANT, "content": None}
@@ -190,6 +221,11 @@ def convert_claude_assistant_message(msg: ClaudeMessage) -> Dict[str, Any]:
         if block.type == Constants.CONTENT_TEXT:
             text_parts.append(block.text)
         elif block.type == Constants.CONTENT_TOOL_USE:
+            # Skip if we've already seen this tool_call id (deduplication)
+            if block.id in seen_tool_ids:
+                continue
+            seen_tool_ids.add(block.id)
+            
             tool_calls.append(
                 {
                     "id": block.id,
@@ -223,6 +259,7 @@ def convert_claude_tool_results(msg: ClaudeMessage, prev_assistant_msg: Optional
     to detect WebSearch calls and override their results with real search data.
     """
     tool_messages = []
+    seen_tool_ids = set()  # Track seen IDs to avoid duplicates
     
     # Build a map of tool_use_id -> (tool_name, tool_input) from the previous assistant message
     tool_call_map: Dict[str, tuple] = {}
@@ -235,6 +272,12 @@ def convert_claude_tool_results(msg: ClaudeMessage, prev_assistant_msg: Optional
         for block in msg.content:
             if block.type == Constants.CONTENT_TOOL_RESULT:
                 tool_use_id = block.tool_use_id
+                
+                # Skip if we've already seen this tool_use_id (deduplication)
+                if tool_use_id in seen_tool_ids:
+                    continue
+                seen_tool_ids.add(tool_use_id)
+                
                 content = parse_tool_result_content(block.content)
                 
                 # Check if this is a WebSearch tool result
